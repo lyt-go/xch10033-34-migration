@@ -11,10 +11,15 @@ from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
+from app.migration import ensure_schema, runtime
 from app.routers import ROUTERS
+from app.routers.migration import router as migration_router
 from app.store import store
 
-app = FastAPI(title="土壤污染详查数据系统", version="1.0.0")
+# 新版本逐行结构、迁移回执与跨版本动作回执台账幂等建表（与旧 modules 表同库共存）。
+ensure_schema()
+
+app = FastAPI(title="土壤污染详查数据系统", version="2.0.0-migration")
 
 app.add_middleware(
     CORSMiddleware,
@@ -26,43 +31,57 @@ app.add_middleware(
 
 @app.get("/api/health")
 def health() -> dict[str, object]:
-    """健康检查：确认服务已经监听、示例数据已经就绪。"""
-    return {"ok": True, "app": settings.app_name, "modules": len(store.module_names())}
+    """健康检查：确认服务已经监听、示例数据已经就绪、迁移结构可用。"""
+    status = migration_manager_status()
+    return {
+        "ok": True,
+        "app": settings.app_name,
+        "modules": len(store.module_names()),
+        "entry": status["effective_entry"],
+        "phase": status["phase"],
+        "generations": status["generations"],
+    }
+
+
+def migration_manager_status() -> dict[str, object]:
+    from app.migration.manager import migration_manager
+
+    return migration_manager.status()
 
 
 @app.get("/api/overview")
 def overview() -> dict[str, object]:
-    """运营概览：把各业务模块的待处理量汇总成看板卡片。"""
-    return store.overview()
+    """运营概览：把各业务模块的待处理量汇总成看板卡片（已迁移模块按当前入口取数）。"""
+    return runtime.overview()
 
 
 # ========== 跨模块聚合查询端点（必须在 resource 通配路由之前注册） ==========
 
 def _find_by_field(module: str, field: str, value: str) -> list[dict[str, Any]]:
-    return [row for row in store.rows(module) if str(row.get(field, "")).casefold() == value.casefold()]
+    return [row for row in runtime.rows(module) if str(row.get(field, "")).casefold() == value.casefold()]
 
 
 def _partial_match(module: str, field: str, value: str) -> list[dict[str, Any]]:
-    return [row for row in store.rows(module) if value.casefold() in str(row.get(field, "")).casefold()]
+    return [row for row in runtime.rows(module) if value.casefold() in str(row.get(field, "")).casefold()]
 
 
 @app.get("/api/cross-link/dashboard")
 def cross_link_dashboard():
-    all_plots = store.rows("plot_register")
-    all_samples = store.rows("sample_point")
-    all_detects = store.rows("detect_result")
-    all_risks = store.rows("risk_grade")
-    all_plans = store.rows("remedy_plan")
-    all_controls = store.rows("control_measure")
-    all_wells = store.rows("monitor_well")
-    all_gw_tests = store.rows("groundwater_test")
-    all_agri = store.rows("agriculture_safe")
-    all_reviews = store.rows("tech_review")
-    all_supers = store.rows("enterprise_super")
-    all_discloses = store.rows("public_disclose")
-    all_summaries = store.rows("data_summary")
-    all_qcs = store.rows("quality_control")
-    all_trainings = store.rows("training_record")
+    all_plots = runtime.rows("plot_register")
+    all_samples = runtime.rows("sample_point")
+    all_detects = runtime.rows("detect_result")
+    all_risks = runtime.rows("risk_grade")
+    all_plans = runtime.rows("remedy_plan")
+    all_controls = runtime.rows("control_measure")
+    all_wells = runtime.rows("monitor_well")
+    all_gw_tests = runtime.rows("groundwater_test")
+    all_agri = runtime.rows("agriculture_safe")
+    all_reviews = runtime.rows("tech_review")
+    all_supers = runtime.rows("enterprise_super")
+    all_discloses = runtime.rows("public_disclose")
+    all_summaries = runtime.rows("data_summary")
+    all_qcs = runtime.rows("quality_control")
+    all_trainings = runtime.rows("training_record")
 
     return {
         "chains": {
@@ -72,7 +91,7 @@ def cross_link_dashboard():
                 "modules": ["plot_register", "sample_point", "sample_dispatch", "detect_result", "risk_grade"],
                 "total_plots": len(all_plots),
                 "total_points": len(all_samples),
-                "total_dispatches": len(store.rows("sample_dispatch")),
+                "total_dispatches": len(runtime.rows("sample_dispatch")),
                 "total_detects": len(all_detects),
                 "total_risks": len(all_risks),
                 "detected_plots": sum(1 for p in all_plots if p.get("status") == "已详查"),
@@ -85,11 +104,11 @@ def cross_link_dashboard():
                 "modules": ["risk_grade", "remedy_plan", "remedy_progress", "effect_assess"],
                 "total_plans": len(all_plans),
                 "in_progress_plans": sum(1 for p in all_plans if p.get("status") == "实施中"),
-                "total_progress": len(store.rows("remedy_progress")),
-                "total_assess": len(store.rows("effect_assess")),
+                "total_progress": len(runtime.rows("remedy_progress")),
+                "total_assess": len(runtime.rows("effect_assess")),
                 "completed_plans": sum(1 for p in all_plans if p.get("status") == "已完结"),
-                "compliant_assess": sum(1 for e in store.rows("effect_assess") if e.get("达标情况") == "已达标"),
-                "non_compliant_assess": sum(1 for e in store.rows("effect_assess") if e.get("达标情况") == "未达标"),
+                "compliant_assess": sum(1 for e in runtime.rows("effect_assess") if e.get("达标情况") == "已达标"),
+                "non_compliant_assess": sum(1 for e in runtime.rows("effect_assess") if e.get("达标情况") == "未达标"),
             },
             "control_chain": {
                 "name": "管控链路",
@@ -174,12 +193,12 @@ def cross_link_by_plot(plot_number: str = Query(..., description="地块编号�
 
         admin_recorded_ids = [f"REMEDY-{p['id']:03d}" for p in remedy_plans if p.get("id")]
         result["chains"]["tech_review"] = [
-            tr for tr in store.rows("tech_review")
+            tr for tr in runtime.rows("tech_review")
             if any(pid in str(tr.get("评审项目", "")) for pid in admin_recorded_ids + [plot_number])
         ]
         result["chains"]["enterprise_super"] = _find_by_field("enterprise_super", "监管地块", plot_number)
         result["chains"]["public_disclose"] = [
-            pd for pd in store.rows("public_disclose") if plot_number in str(pd.get("公开事项", ""))
+            pd for pd in runtime.rows("public_disclose") if plot_number in str(pd.get("公开事项", ""))
         ]
 
     result["summary"] = {
@@ -222,7 +241,7 @@ def management_overview():
     ]
     result: dict[str, Any] = {"modules": []}
     for key, name in modules:
-        rows = store.rows(key)
+        rows = runtime.rows(key)
         by_status = {}
         for row in rows:
             s = row.get("status", "未知")
@@ -236,7 +255,11 @@ def management_overview():
     return result
 
 
-# 资源路由含 /api/{module}，必须放在 health / overview / cross-link 之后注册，
+# 迁移切换台 / 回执回查路由含 /api/migration、/api/receipts 固定路径，
+# 必须在资源通配路由之前注册，否则会被 /api/{module} 抢先匹配。
+app.include_router(migration_router)
+
+# 资源路由含 /api/{module}，必须放在 health / overview / cross-link / migration 之后注册，
 # 否则固定路径会被动态路径抢先匹配。
 for module in ROUTERS:
     app.include_router(module.router)

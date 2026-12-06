@@ -8,6 +8,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
+from app.migration.actions import dispatch_action
+from app.migration.ledger import ReceiptConflict
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
 from app.services import service_for
 
@@ -92,7 +94,24 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 
 
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
-def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
+def run_action(
+    module: str,
+    entry_id: int,
+    payload: ActionPayload,
+    request: Request,
+) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
-    return ActionResult(ok=entry is not None, message=message, entry=entry)
+    header_key = request.headers.get("idempotency-key") or request.headers.get("x-receipt-id")
+    try:
+        result = dispatch_action(
+            module,
+            entry_id,
+            payload,
+            header_key=header_key,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"未知业务模块：{module}")
+    except ReceiptConflict as exc:
+        # 同一旧回执被换用到别的记录/动作：拒绝，绝不覆盖另一个地块或第二条评级。
+        raise HTTPException(status_code=409, detail=str(exc))
+    return result

@@ -9,3 +9,12 @@ backend:
 
 frontend:
 	cd frontend && npm run dev
+
+test-migration:
+	cd backend && .venv/bin/python /workspace/tests/test_migration_core.py
+
+scenario:
+	cd backend && .venv/bin/python /workspace/scripts/run_migration_scenario.py
+
+scenario-keep:
+	cd backend && .venv/bin/python /workspace/scripts/run_migration_scenario.py --keep

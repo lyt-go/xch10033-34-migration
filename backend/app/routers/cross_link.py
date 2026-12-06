@@ -13,17 +13,17 @@ from typing import Any
 
 from fastapi import APIRouter, Query, HTTPException
 
-from app.store import store
+from app.migration.runtime import runtime
 
 router = APIRouter(prefix="/api/cross-link", tags=["跨模块链路"])
 
 
 def _find_by_field(module: str, field: str, value: str) -> list[dict[str, Any]]:
-    return [row for row in store.rows(module) if str(row.get(field, "")).casefold() == value.casefold()]
+    return [row for row in runtime.rows(module) if str(row.get(field, "")).casefold() == value.casefold()]
 
 
 def _partial_match(module: str, field: str, value: str) -> list[dict[str, Any]]:
-    return [row for row in store.rows(module) if value.casefold() in str(row.get(field, "")).casefold()]
+    return [row for row in runtime.rows(module) if value.casefold() in str(row.get(field, "")).casefold()]
 
 
 @router.get(
@@ -88,12 +88,12 @@ def cross_link_by_plot(plot_number: str = Query(..., description="地块编号�
         # 管理链路
         admin_recorded_ids = [f"REMEDY-{p['id']:03d}" for p in remedy_plans if p.get("id")]
         result["chains"]["tech_review"] = [
-            tr for tr in store.rows("tech_review")
+            tr for tr in runtime.rows("tech_review")
             if any(pid in str(tr.get("评审项目", "")) for pid in admin_recorded_ids + [plot_number])
         ]
         result["chains"]["enterprise_super"] = _find_by_field("enterprise_super", "监管地块", plot_number)
         result["chains"]["public_disclose"] = [
-            pd for pd in store.rows("public_disclose")
+            pd for pd in runtime.rows("public_disclose")
             if plot_number in str(pd.get("公开事项", ""))
         ]
 
@@ -114,23 +114,23 @@ def cross_link_by_plot(plot_number: str = Query(..., description="地块编号�
     description="汇总5条业务链路的全局统计数据，供前端仪表板渲染。"
 )
 def cross_link_dashboard():
-    all_plots = store.rows("plot_register")
-    all_samples = store.rows("sample_point")
-    all_detects = store.rows("detect_result")
-    all_risks = store.rows("risk_grade")
-    all_plans = store.rows("remedy_plan")
-    all_progress = store.rows("remedy_progress")
-    all_effects = store.rows("effect_assess")
-    all_controls = store.rows("control_measure")
-    all_wells = store.rows("monitor_well")
-    all_gw_tests = store.rows("groundwater_test")
-    all_agri = store.rows("agriculture_safe")
-    all_reviews = store.rows("tech_review")
-    all_supers = store.rows("enterprise_super")
-    all_discloses = store.rows("public_disclose")
-    all_summaries = store.rows("data_summary")
-    all_qcs = store.rows("quality_control")
-    all_trainings = store.rows("training_record")
+    all_plots = runtime.rows("plot_register")
+    all_samples = runtime.rows("sample_point")
+    all_detects = runtime.rows("detect_result")
+    all_risks = runtime.rows("risk_grade")
+    all_plans = runtime.rows("remedy_plan")
+    all_progress = runtime.rows("remedy_progress")
+    all_effects = runtime.rows("effect_assess")
+    all_controls = runtime.rows("control_measure")
+    all_wells = runtime.rows("monitor_well")
+    all_gw_tests = runtime.rows("groundwater_test")
+    all_agri = runtime.rows("agriculture_safe")
+    all_reviews = runtime.rows("tech_review")
+    all_supers = runtime.rows("enterprise_super")
+    all_discloses = runtime.rows("public_disclose")
+    all_summaries = runtime.rows("data_summary")
+    all_qcs = runtime.rows("quality_control")
+    all_trainings = runtime.rows("training_record")
 
     return {
         "chains": {
@@ -140,7 +140,7 @@ def cross_link_dashboard():
                 "modules": ["plot_register", "sample_point", "sample_dispatch", "detect_result", "risk_grade"],
                 "total_plots": len(all_plots),
                 "total_points": len(all_samples),
-                "total_dispatches": len(store.rows("sample_dispatch")),
+                "total_dispatches": len(runtime.rows("sample_dispatch")),
                 "total_detects": len(all_detects),
                 "total_risks": len(all_risks),
                 "detected_plots": sum(1 for p in all_plots if p.get("status") == "已详查"),
@@ -266,7 +266,7 @@ def management_overview():
     ]
     result: dict[str, Any] = {"modules": []}
     for key, name in modules:
-        rows = store.rows(key)
+        rows = runtime.rows(key)
         by_status = {}
         for row in rows:
             s = row.get("status", "未知")
